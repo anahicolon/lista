@@ -442,9 +442,26 @@ function updateCartQuantity(productId, delta) {
   const item = STATE.cart.find(i => i.product.id === productId);
   if (!item) return;
 
-  item.quantity += delta;
-  if (item.quantity <= 0) {
+  let current = Math.round(item.quantity * 10) / 10;
+
+  if (delta > 0) {
+    if (current < 1) {
+      current = Math.round((current + 0.1) * 10) / 10;
+    } else {
+      current = Math.round(current + 1);
+    }
+  } else if (delta < 0) {
+    if (current <= 1) {
+      current = Math.round((current - 0.1) * 10) / 10;
+    } else {
+      current = Math.round(current - 1);
+    }
+  }
+
+  if (current <= 0.001) {
     STATE.cart = STATE.cart.filter(i => i.product.id !== productId);
+  } else {
+    item.quantity = current;
   }
 
   saveLocalCart();
@@ -475,7 +492,8 @@ function updateCartBadge() {
   const totalCount = STATE.cart.reduce((sum, item) => sum + item.quantity, 0);
   const totalPrice = STATE.cart.reduce((sum, item) => sum + (item.quantity * item.product.price), 0);
 
-  document.getElementById('cartCountBadge').textContent = totalCount;
+  const roundedCount = Math.round(totalCount * 10) / 10;
+  document.getElementById('cartCountBadge').textContent = Number.isInteger(roundedCount) ? roundedCount : roundedCount.toFixed(1);
   document.getElementById('cartTotalText').textContent = formatMoney(totalPrice);
 }
 
@@ -531,7 +549,7 @@ function renderCartModal() {
           <button onclick="updateCartQuantity('${item.product.id}', -1)" class="w-6 h-6 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs flex items-center justify-center">
             -
           </button>
-          <span class="w-6 text-center text-xs font-bold text-gray-800">${item.quantity}</span>
+          <span class="w-8 text-center text-xs font-bold text-gray-800">${Number.isInteger(item.quantity) ? item.quantity : item.quantity.toFixed(1)}</span>
           <button onclick="updateCartQuantity('${item.product.id}', 1)" class="w-6 h-6 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs flex items-center justify-center">
             +
           </button>
