@@ -246,20 +246,89 @@ app.post('/api/sync', (req, res) => {
   }
 });
 
+/**
+ * Persist uploaded Excel file to GitHub via Contents API so Render keeps it across restarts.
+ */
+async function saveExcelToGitHub(filePath) {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) {
+    return { saved: false, reason: 'GITHUB_TOKEN no configurado' };
+  }
+
+  const repo = process.env.GITHUB_REPO || 'anahicolon/lista';
+  const branch = process.env.GITHUB_BRANCH || 'main';
+  const fileName = path.basename(filePath);
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${encodeURIComponent(fileName)}`;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'lista-render-sync',
+    'Content-Type': 'application/json'
+  };
+
+  try {
+    let sha = undefined;
+    const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}`, { headers });
+    if (getRes.ok) {
+      const existing = await getRes.json();
+      sha = existing.sha;
+    } else if (getRes.status !== 404) {
+      const errText = await getRes.text();
+      return { saved: false, reason: `GitHub GET ${getRes.status}: ${errText}` };
+    }
+
+    const contentBase64 = fs.readFileSync(filePath).toString('base64');
+    const dateLabel = new Date().toLocaleString('es-AR', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+
+    const body = {
+      message: `chore: actualizar precios desde Excel (${dateLabel})`,
+      content: contentBase64,
+      branch
+    };
+    if (sha) body.sha = sha;
+
+    const putRes = await fetch(apiUrl, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(body)
+    });
+
+    if (!putRes.ok) {
+      const errText = await putRes.text();
+      return { saved: false, reason: `GitHub PUT ${putRes.status}: ${errText}` };
+    }
+
+    console.log(`☁️  Excel "${fileName}" guardado en GitHub (${repo}@${branch}).`);
+    return { saved: true };
+  } catch (err) {
+    console.warn('Error al guardar Excel en GitHub:', err.message);
+    return { saved: false, reason: err.message };
+  }
+}
+
 // API: Upload Excel file (for localhost or web deployment)
-app.post('/api/upload', upload.single('excel'), (req, res) => {
+app.post('/api/upload', upload.single('excel'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, error: 'No se subió ningún archivo.' });
     }
     console.log('Nuevo archivo Excel subido:', req.file.filename);
 
+    const uploadedPath = path.join(BASE_DIR, req.file.filename);
+
     // Also mirror to D:\DATOS\Trabajo if available on local machine
     const primaryDir = 'D:\\DATOS\\Trabajo';
     if (fs.existsSync(primaryDir)) {
       try {
         const destInPrimary = path.join(primaryDir, req.file.filename);
-        fs.copyFileSync(path.join(BASE_DIR, req.file.filename), destInPrimary);
+        fs.copyFileSync(uploadedPath, destInPrimary);
         console.log(`Copia guardada en: ${destInPrimary}`);
       } catch (eCopy) {
         console.warn('Nota de guardado en D:\\DATOS\\Trabajo:', eCopy.message);
@@ -269,12 +338,17 @@ app.post('/api/upload', upload.single('excel'), (req, res) => {
     const ok = reloadCatalog();
     if (ok) {
       setupFileWatcher();
+      const githubResult = await saveExcelToGitHub(uploadedPath);
       res.json({
         success: true,
-        message: 'Archivo Excel subido y precios actualizados correctamente.',
+        message: githubResult.saved
+          ? 'Archivo Excel subido, actualizado en vivo y guardado en GitHub.'
+          : 'Archivo Excel subido y precios actualizados correctamente.',
         fileName: req.file.filename,
         totalProducts: catalogCache.totalProducts,
-        matchedFromCodigos: catalogCache.matchedFromCodigos
+        matchedFromCodigos: catalogCache.matchedFromCodigos,
+        githubSaved: githubResult.saved,
+        githubReason: githubResult.reason
       });
     } else {
       res.status(500).json({ success: false, error: 'Archivo subido pero ocurrió un error al procesarlo.' });
