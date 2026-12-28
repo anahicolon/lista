@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const parser = require('./excel_parser');
 
 const RENDER_URL = process.env.RENDER_URL || 'https://lista-rpuy.onrender.com';
@@ -36,6 +37,54 @@ async function uploadToRender(filePath) {
   };
 }
 
+/**
+ * Copy Excel to project root and push to GitHub so Render keeps the latest prices across restarts.
+ */
+function syncToGitHub(filePath) {
+  const gitDir = path.join(__dirname, '.git');
+  if (!fs.existsSync(gitDir)) {
+    console.log('ℹ️  No se detectó repositorio Git en ' + __dirname + '; se omitió el respaldo en GitHub.');
+    return false;
+  }
+
+  const fileName = path.basename(filePath);
+  const destPath = path.join(__dirname, fileName);
+
+  try {
+    if (path.resolve(filePath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+      fs.copyFileSync(filePath, destPath);
+      console.log(`📋 Copia local actualizada: ${destPath}`);
+    }
+
+    execFileSync('git', ['add', fileName], { cwd: __dirname, stdio: 'pipe' });
+
+    const status = execFileSync('git', ['status', '--porcelain', fileName], {
+      cwd: __dirname,
+      encoding: 'utf-8'
+    }).trim();
+
+    if (!status) {
+      console.log('ℹ️  GitHub ya tiene esta misma versión del Excel (sin cambios nuevos).\n');
+      return true;
+    }
+
+    console.log('☁️  Guardando Excel en GitHub para que no se pierda al reiniciar Render...');
+    const now = new Date();
+    const dateLabel = now.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    execFileSync('git', ['commit', '-m', `chore: actualizar precios desde Excel (${dateLabel})`], {
+      cwd: __dirname,
+      stdio: 'pipe'
+    });
+    execFileSync('git', ['push'], { cwd: __dirname, stdio: 'inherit' });
+    console.log('✅ ¡Respaldado en GitHub! Render conservará estos precios aunque se suspenda.\n');
+    return true;
+  } catch (err) {
+    console.warn('\n⚠️  No se pudo guardar automáticamente en GitHub:', err.message);
+    console.warn('   Los precios quedaron cargados en vivo, pero podrían revertirse si Render se suspende.\n');
+    return false;
+  }
+}
+
 // CLI runner
 async function main() {
   console.log('============================================================');
@@ -59,6 +108,8 @@ async function main() {
     console.log(`   - Archivo: ${result.fileName}`);
     console.log(`   - Catálogo web: ${RENDER_URL}`);
     console.log(`   - Lista WhatsApp: ${RENDER_URL}/lista.html\n`);
+
+    syncToGitHub(targetFile);
     console.log('============================================================');
   } catch (err) {
     console.error('\n❌ ERROR AL SINCRONIZAR:', err.message);
